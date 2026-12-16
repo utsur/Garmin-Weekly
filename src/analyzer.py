@@ -52,9 +52,13 @@ def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
     if not api_key:
         raise ValueError("GEMINI_API_KEY fehlt in der .env-Datei.")
 
-    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash")
-    models_to_try = list(dict.fromkeys([primary_model, fallback_model]))
+    primary_model = os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
+    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL") or "gemini-3.8-flash"
+    models_to_try = list(
+        dict.fromkeys(
+            [primary_model, fallback_model, "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        )
+    )
 
     client = genai.Client(api_key=api_key)
 
@@ -94,7 +98,7 @@ def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
                 last_error = exc
                 if exc.code not in TRANSIENT_STATUS_CODES:
                     raise
-                wait_seconds = 5 * attempt
+                wait_seconds = 10 * attempt
                 print(
                     f"Modell {model_name} vorübergehend nicht verfügbar "
                     f"(HTTP {exc.code}, Versuch {attempt}/3). Warte {wait_seconds}s..."
