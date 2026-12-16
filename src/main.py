@@ -1,21 +1,24 @@
 import datetime
-import os
+import logging
 import shutil
 import smtplib
 import ssl
+import sys
 from email.message import EmailMessage
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 try:
+    from config import Settings, load_settings
+    from logging_utils import configure_logging
     from analyzer import analyze_week
     from garmin_client import get_weekly_data, init_garmin_client
 except ImportError:
+    from src.config import Settings, load_settings
+    from src.logging_utils import configure_logging
     from src.analyzer import analyze_week
     from src.garmin_client import get_weekly_data, init_garmin_client
 
-load_dotenv()
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -27,6 +30,8 @@ REPORTS_DIR = DATA_DIR / "reports"
 def ensure_training_plan() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if PLAN_PATH.exists():
+        if not PLAN_PATH.read_text(encoding="utf-8").strip():
+            raise ValueError(f"Training plan is empty: {PLAN_PATH}")
         return
     if EXAMPLE_PLAN_PATH.exists():
         shutil.copyfile(EXAMPLE_PLAN_PATH, PLAN_PATH)
@@ -60,30 +65,12 @@ def send_report_email(
     report_md: str,
     updated_plan_md: str,
     report_filename: str,
+    settings: Settings,
 ) -> None:
-    smtp_host = os.getenv("SMTP_HOST")
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_user = os.getenv("SMTP_USER")
-    smtp_password = os.getenv("SMTP_PASSWORD")
-    email_to = os.getenv("EMAIL_TO") or smtp_user
-
-    missing = [
-        name
-        for name, val in [
-            ("SMTP_HOST", smtp_host),
-            ("SMTP_USER", smtp_user),
-            ("SMTP_PASSWORD", smtp_password),
-            ("EMAIL_TO", email_to),
-        ]
-        if not val
-    ]
-    if missing:
-        raise ValueError(f"Fehlende SMTP-Variablen in .env: {', '.join(missing)}")
-
     msg = EmailMessage()
     msg["Subject"] = f"Garmin Wochenbericht ({end_date})"
-    msg["From"] = smtp_user
-    msg["To"] = email_to
+    msg["From"] = settings.smtp_user
+    msg["To"] = settings.email_to
     msg.set_content(report_md)
 
     msg.add_attachment(
@@ -100,45 +87,68 @@ def send_report_email(
     )
 
     context = ssl.create_default_context()
-    if smtp_port == 465:
+    if settings.smtp_port == 465:
         with smtplib.SMTP_SSL(
-            smtp_host, smtp_port, context=context, timeout=30
+            settings.smtp_host, settings.smtp_port, context=context, timeout=30
         ) as server:
-            server.login(smtp_user, smtp_password)
+            server.login(settings.smtp_user, settings.smtp_password)
             server.send_message(msg)
     else:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as server:
+        with smtplib.SMTP(
+            settings.smtp_host, settings.smtp_port, timeout=30
+        ) as server:
             server.ehlo()
             server.starttls(context=context)
             server.ehlo()
-            server.login(smtp_user, smtp_password)
+            server.login(settings.smtp_user, settings.smtp_password)
             server.send_message(msg)
 
 
-def run_pipeline() -> None:
+def run_pipeline(settings: Settings) -> None:
     ensure_training_plan()
     current_plan = PLAN_PATH.read_text(encoding="utf-8")
 
-    client = init_garmin_client()
+    logger.info("Starting Garmin data collection.")
+    client = init_garmin_client(settings)
     garmin_data = get_weekly_data(client)
-    analysis = analyze_week(garmin_data, current_plan)
+    logger.info(
+        "Collected data for %s through %s.",
+        garmin_data["zeitraum"]["start"],
+        garmin_data["zeitraum"]["end"],
+    )
+    analysis = analyze_week(garmin_data, current_plan, settings)
 
     report_path, end_date = save_outputs(
         garmin_data=garmin_data,
         report_md=analysis.report_markdown,
         updated_plan_md=analysis.updated_plan_markdown,
     )
-    print(f"Report gespeichert unter: {report_path}")
-    print(f"Trainingsplan aktualisiert: {PLAN_PATH}")
+    logger.info("Report saved to %s.", report_path)
+    logger.info("Training plan updated at %s.", PLAN_PATH)
 
     send_report_email(
         end_date=end_date,
         report_md=analysis.report_markdown,
         updated_plan_md=analysis.updated_plan_markdown,
         report_filename=report_path.name,
+        settings=settings,
     )
-    print("Wochenbericht per E-Mail versendet.")
+    logger.info("Weekly report sent to %s.", settings.email_to)
+
+
+def main() -> int:
+    run_date = datetime.date.today().isoformat()
+    configure_logging(run_date)
+    logger.info("Pipeline started.")
+    try:
+        settings = load_settings()
+        run_pipeline(settings)
+    except Exception:
+        logger.exception("Pipeline failed.")
+        return 1
+    logger.info("Pipeline completed successfully.")
+    return 0
 
 
 if __name__ == "__main__":
-    run_pipeline()
+    sys.exit(main())

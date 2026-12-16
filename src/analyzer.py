@@ -1,19 +1,22 @@
 import json
-import os
+import logging
 import time
 from pathlib import Path
 
-from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-load_dotenv()
+try:
+    from config import Settings
+except ImportError:
+    from src.config import Settings
 
 TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PLAN_PATH = PROJECT_ROOT / "data" / "trainingsplan.md"
+logger = logging.getLogger(__name__)
 
 SYSTEM_INSTRUCTION = """
 Du bist ein datengetriebener Sportwissenschaftler und Ausdauer-/Krafttraining-Coach.
@@ -27,6 +30,9 @@ mit seinem aktuellen Trainingsplan abzugleichen und zwei strukturierte Markdown-
      absolvierten Aktivitäten.
    - Leite konkrete Erkenntnisse zu Belastung und Erholung ab (z. B. Überlastungszeichen
      bei sinkender HRV, hohem Stress oder schlechtem Schlaf).
+   - Werte mit `null` sind nicht verfügbar und dürfen nicht als 0 interpretiert werden.
+   - Berücksichtige `datenverfuegbarkeit` und benenne Datenlücken im Bericht, statt
+     daraus Gesundheits- oder Trainingsempfehlungen abzuleiten.
 
 2. Einen aktualisierten Trainingsplan (`updated_plan_markdown`):
    - Schreibe den vollständigen Trainingsplan für die kommende Woche im selben klaren
@@ -39,6 +45,7 @@ mit seinem aktuellen Trainingsplan abzugleichen und zwei strukturierte Markdown-
 Schreibe klar, direkt, auf Deutsch und ohne unnötige Floskeln.
 """.strip()
 
+
 class WeeklyAnalysis(BaseModel):
     report_markdown: str = Field(
         description="Ausführlicher Wochenbericht im Markdown-Format mit Kennzahlen-Auswertung, Soll-Ist-Vergleich und Empfehlungen."
@@ -47,20 +54,25 @@ class WeeklyAnalysis(BaseModel):
         description="Vollständiger, aktualisierter Trainingsplan für die kommende Woche im Markdown-Format."
     )
 
-def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY fehlt in der .env-Datei.")
+    @field_validator("report_markdown", "updated_plan_markdown")
+    @classmethod
+    def require_nonempty_markdown(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Gemini must return non-empty Markdown documents.")
+        return value
 
-    primary_model = os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"
-    fallback_model = os.getenv("GEMINI_FALLBACK_MODEL") or "gemini-3.8-flash"
+
+def analyze_week(
+    garmin_data: dict, current_plan: str, settings: Settings
+) -> WeeklyAnalysis:
     models_to_try = list(
         dict.fromkeys(
-            [primary_model, fallback_model, "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+            model
+            for model in (settings.gemini_model, settings.gemini_fallback_model)
+            if model
         )
     )
-
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=settings.gemini_api_key)
 
     garmin_json = json.dumps(garmin_data, ensure_ascii=False, indent=2, default=str)
     prompt = (
@@ -77,8 +89,9 @@ def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
 
     last_error: Exception | None = None
 
+    max_attempts = 3
     for model_name in models_to_try:
-        for attempt in range(1, 4):
+        for attempt in range(1, max_attempts+1):
             try:
                 response = client.models.generate_content(
                     model=model_name,
@@ -86,8 +99,8 @@ def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
                     config=config,
                 )
 
-                if isinstance(response.parsed, WeeklyAnalysis):
-                    return response.parsed
+                if response.parsed is not None:
+                    return WeeklyAnalysis.model_validate(response.parsed)
 
                 if not response.text:
                     raise RuntimeError("Gemini hat eine leere Antwort zurückgegeben.")
@@ -98,12 +111,25 @@ def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
                 last_error = exc
                 if exc.code not in TRANSIENT_STATUS_CODES:
                     raise
-                wait_seconds = 10 * attempt
-                print(
-                    f"Modell {model_name} vorübergehend nicht verfügbar "
-                    f"(HTTP {exc.code}, Versuch {attempt}/3). Warte {wait_seconds}s..."
-                )
-                time.sleep(wait_seconds)
+                if attempt < max_attempts:
+                    wait_seconds = 10 * attempt
+                    logger.warning(
+                        "Gemini model %s temporarily unavailable (HTTP %s, "
+                        "attempt %d/%d); retrying in %d seconds.",
+                        model_name,
+                        exc.code,
+                        attempt,
+                        max_attempts,
+                        wait_seconds,
+                    )
+                    time.sleep(wait_seconds)
+                else:
+                    logger.warning(
+                        "Gemini model %s unavailable after %d attempts (HTTP %s).",
+                        model_name,
+                        max_attempts,
+                        exc.code,
+                    )
 
     raise RuntimeError(
         f"Analyse nach Versuchen auf {models_to_try} fehlgeschlagen."
@@ -111,11 +137,19 @@ def analyze_week(garmin_data: dict, current_plan: str) -> WeeklyAnalysis:
 
 
 if __name__ == "__main__":
+    import datetime
+
     try:
+        from config import load_settings
+        from logging_utils import configure_logging
         from garmin_client import get_weekly_data, init_garmin_client
     except ImportError:
+        from src.config import load_settings
+        from src.logging_utils import configure_logging
         from src.garmin_client import get_weekly_data, init_garmin_client
 
+    configure_logging(datetime.date.today().isoformat())
+    settings = load_settings()
     if not DEFAULT_PLAN_PATH.exists():
         raise FileNotFoundError(
             f"Trainingsplan nicht gefunden unter: {DEFAULT_PLAN_PATH}"
@@ -127,12 +161,12 @@ if __name__ == "__main__":
             f"{DEFAULT_PLAN_PATH} ist leer. Bitte zuerst einen Ausgangsplan eintragen."
         )
 
-    garmin = init_garmin_client()
+    garmin = init_garmin_client(settings)
     weekly_data = get_weekly_data(garmin)
-    result = analyze_week(weekly_data, plan_text)
+    result = analyze_week(weekly_data, plan_text, settings)
+    logger.info("Standalone weekly analysis completed.")
 
-    # print("VERARBEITUNG ERFOLGREICH")
-    # print("=== WOCHENBERICHT ===\n")
-    # print(result.report_markdown)
-    # print("\n=== AKTUALISIERTER TRAININGSPLAN ===\n")
-    # print(result.updated_plan_markdown)
+    print("=== WOCHENBERICHT ===\n")
+    print(result.report_markdown)
+    print("\n=== AKTUALISIERTER TRAININGSPLAN ===\n")
+    print(result.updated_plan_markdown)

@@ -1,140 +1,229 @@
 import datetime
-import os
-import pathlib
+import logging
+import math
+from collections.abc import Callable, Mapping
+from typing import Any
+
 import garminconnect
-from dotenv import load_dotenv
 
-PROJECT_ROOT = pathlib.Path(__file__).resolve().parent.parent
-load_dotenv(PROJECT_ROOT / ".env")
+try:
+    from config import Settings
+except ImportError:
+    from src.config import Settings
 
-email = os.getenv("GARMIN_EMAIL")
-password = os.getenv("GARMIN_PASSWORD")
-
-_raw_token_dir = os.getenv("GARMIN_TOKEN_DIR") or "data/tokens"
-_token_path = pathlib.Path(_raw_token_dir)
-path = _token_path if _token_path.is_absolute() else PROJECT_ROOT / _token_path
+logger = logging.getLogger(__name__)
 
 
-def init_garmin_client() -> garminconnect.Garmin:
-    if path.exists() and any(path.iterdir()):
+def init_garmin_client(settings: Settings) -> garminconnect.Garmin:
+    token_dir = settings.garmin_token_dir
+    if token_dir.exists() and any(token_dir.iterdir()):
         try:
             client = garminconnect.Garmin()
-            client.login(str(path))
+            client.login(str(token_dir))
+            logger.info("Authenticated to Garmin using the saved session.")
             return client
-        except Exception as e:
-            print(f"Token-Login failed ({e}), try new login...")
+        except Exception as exc:
+            logger.warning(
+                "Saved Garmin session failed (%s); attempting fresh login.",
+                type(exc).__name__,
+            )
 
-    if not email or not password:
-        raise ValueError("GARMIN_EMAIL und GARMIN_PASSWORD have to be defined in .env...")
+    if not settings.garmin_email or not settings.garmin_password:
+        raise ValueError(
+            "GARMIN_EMAIL and GARMIN_PASSWORD are required when no valid Garmin token session exists."
+        )
 
-    path.mkdir(parents=True, exist_ok=True)
+    token_dir.mkdir(parents=True, exist_ok=True)
     client = garminconnect.Garmin(
-        email=email,
-        password=password,
-        prompt_mfa=lambda: input("MFA-Code: ").strip(),
+        email=settings.garmin_email,
+        password=settings.garmin_password,
+        prompt_mfa=lambda: input("MFA code: ").strip(),
     )
-    client.login(str(path))
+    client.login(str(token_dir))
+    logger.info("Authenticated to Garmin with a fresh login.")
     return client
 
 
-def _safe_fetch(fetch_fn, day_str: str) -> dict:
+def _safe_fetch(
+    fetch_fn: Callable[[str], Any], day_str: str, source: str
+) -> tuple[dict[str, Any], str]:
     try:
-        return fetch_fn(day_str) or {}
-    except Exception as e:
-        print(f"Warnung: Abruf fehlgeschlagen fuer {day_str} ({e})")
-        return {}
+        result = fetch_fn(day_str)
+    except Exception as exc:
+        logger.warning(
+            "Garmin %s data unavailable for %s (%s).",
+            source,
+            day_str,
+            type(exc).__name__,
+        )
+        return {}, "error"
+
+    if result is None:
+        logger.warning("Garmin %s returned no data for %s.", source, day_str)
+        return {}, "empty"
+    if not isinstance(result, Mapping):
+        logger.warning("Garmin %s returned an invalid response for %s.", source, day_str)
+        return {}, "invalid"
+    if not result:
+        logger.warning("Garmin %s returned an empty response for %s.", source, day_str)
+        return {}, "empty"
+    return dict(result), "available"
 
 
-def get_weekly_data(client: garminconnect.Garmin) -> dict:
+def _number(value: Any, divisor: float = 1, digits: int | None = None) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    normalized = value if divisor == 1 else value / divisor
+    if digits is None:
+        return normalized
+    return round(normalized) if digits == 0 else round(normalized, digits)
+
+
+def _text(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()
+
+
+def _nested_mapping(parent: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = parent.get(key)
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def get_weekly_data(client: garminconnect.Garmin) -> dict[str, Any]:
     end_date = datetime.date.today()
     start_date = end_date - datetime.timedelta(days=6)
-    activities = client.get_activities_by_date(start_date.isoformat(), end_date.isoformat())
+    activities_raw = client.get_activities_by_date(
+        start_date.isoformat(), end_date.isoformat()
+    )
+    if activities_raw is None:
+        activities_raw = []
+    if not isinstance(activities_raw, list):
+        raise ValueError("Garmin activities response must be a list.")
 
     all_activities = []
-    for activity in activities:
-        entry = {
-            "activityName": activity.get("activityName"),
-            "activityType": (activity.get("activityType") or {}).get("typeKey"),
-            "startTimeLocal": activity.get("startTimeLocal"),
-            "distance_km": round((activity.get("distance") or 0) / 1000, 2),
-            "duration_min": round((activity.get("duration") or 0) / 60, 1),
-            "averageHR": activity.get("averageHR"),
-            "maxHR": activity.get("maxHR"),
-            "calories": activity.get("calories"),
-        }
-        all_activities.append(entry)
+    for index, activity in enumerate(activities_raw):
+        if not isinstance(activity, Mapping):
+            raise ValueError(f"Garmin activity at index {index} is not an object.")
+        activity_type = _nested_mapping(activity, "activityType")
+        all_activities.append(
+            {
+                "activityName": _text(activity.get("activityName")),
+                "activityType": _text(activity_type.get("typeKey")),
+                "startTimeLocal": _text(activity.get("startTimeLocal")),
+                "distance_km": _number(activity.get("distance"), 1000, 2),
+                "duration_min": _number(activity.get("duration"), 60, 1),
+                "averageHR": _number(activity.get("averageHR")),
+                "maxHR": _number(activity.get("maxHR")),
+                "calories": _number(activity.get("calories")),
+            }
+        )
 
     daily_metrics = []
     for i in range(7):
         day_str = (start_date + datetime.timedelta(days=i)).isoformat()
+        stats, stats_status = _safe_fetch(client.get_stats, day_str, "daily stats")
+        sleep_raw, sleep_status = _safe_fetch(
+            client.get_sleep_data, day_str, "sleep"
+        )
+        hrv_raw, hrv_status = _safe_fetch(client.get_hrv_data, day_str, "HRV")
 
-        stats = _safe_fetch(client.get_stats, day_str)
-        sleep_raw = _safe_fetch(client.get_sleep_data, day_str)
-        hrv_raw = _safe_fetch(client.get_hrv_data, day_str)
+        sleep_dto = _nested_mapping(sleep_raw, "dailySleepDTO")
+        if sleep_status == "available" and not sleep_dto:
+            sleep_status = "invalid"
+            logger.warning("Garmin sleep response has no daily sleep data for %s.", day_str)
+        sleep_scores = _nested_mapping(sleep_dto, "sleepScores")
+        sleep_overall = _nested_mapping(sleep_scores, "overall")
+        sleep_need = _nested_mapping(sleep_dto, "sleepNeed")
 
-        sleep_dto = sleep_raw.get("dailySleepDTO") or {}
-        sleep_overall = (sleep_dto.get("sleepScores") or {}).get("overall") or {}
-        sleep_need = sleep_dto.get("sleepNeed") or {}
+        hrv_summary = _nested_mapping(hrv_raw, "hrvSummary")
+        if hrv_status == "available" and not hrv_summary:
+            hrv_status = "invalid"
+            logger.warning("Garmin HRV response has no summary for %s.", day_str)
+        hrv_baseline = _nested_mapping(hrv_summary, "baseline")
 
-        hrv_summary = hrv_raw.get("hrvSummary") or {}
-        hrv_baseline = hrv_summary.get("baseline") or {}
-
-        day_entry = {
-            "datum": day_str,
-            "aktivitaet_alltag": {
-                "schritte": stats.get("totalSteps"),
-                "schrittziel": stats.get("dailyStepGoal"),
-                "aktive_kcal": stats.get("activeKilocalories"),
-                "moderate_minuten": stats.get("moderateIntensityMinutes"),
-                "intensive_minuten": stats.get("vigorousIntensityMinutes"),
-            },
-            "herz_und_stress": {
-                "ruhepuls": stats.get("restingHeartRate"),
-                "ruhepuls_7_tage_schnitt": stats.get("lastSevenDaysAvgRestingHeartRate"),
-                "stress_schnitt": stats.get("averageStressLevel"),
-                "stress_max": stats.get("maxStressLevel"),
-                "stress_ruhe_prozent": stats.get("restStressPercentage"),
-                "stress_hoch_prozent": stats.get("highStressPercentage"),
-            },
-            "body_battery": {
-                "beim_aufwachen": stats.get("bodyBatteryAtWakeTime"),
-                "max": stats.get("bodyBatteryHighestValue"),
-                "min": stats.get("bodyBatteryLowestValue"),
-                "geladen": stats.get("bodyBatteryChargedValue"),
-                "verbraucht": stats.get("bodyBatteryDrainedValue"),
-            },
-            "schlaf": {
-                "dauer_stunden": round((sleep_dto.get("sleepTimeSeconds") or 0) / 3600, 2),
-                "tiefschlaf_min": round((sleep_dto.get("deepSleepSeconds") or 0) / 60),
-                "leichtschlaf_min": round((sleep_dto.get("lightSleepSeconds") or 0) / 60),
-                "rem_min": round((sleep_dto.get("remSleepSeconds") or 0) / 60),
-                "wach_min": round((sleep_dto.get("awakeSleepSeconds") or 0) / 60),
-                "schlaf_stress_schnitt": sleep_dto.get("avgSleepStress"),
-                "schlaf_hf_schnitt": sleep_dto.get("avgHeartRate"),
-                "score": sleep_overall.get("value"),
-                "bewertung": sleep_overall.get("qualifierKey"),
-                "bedarf_stunden": round((sleep_need.get("actual") or 0) / 60, 2),
-            },
-            "hrv": {
-                "nacht_schnitt": hrv_summary.get("lastNightAvg"),
-                "wochen_schnitt": hrv_summary.get("weeklyAvg"),
-                "status": hrv_summary.get("status"),
-                "baseline_min": hrv_baseline.get("balancedLow"),
-                "baseline_max": hrv_baseline.get("balancedUpper"),
-            },
-        }
-        daily_metrics.append(day_entry)
+        daily_metrics.append(
+            {
+                "datum": day_str,
+                "datenverfuegbarkeit": {
+                    "alltag": stats_status,
+                    "schlaf": sleep_status,
+                    "hrv": hrv_status,
+                },
+                "aktivitaet_alltag": {
+                    "schritte": _number(stats.get("totalSteps")),
+                    "schrittziel": _number(stats.get("dailyStepGoal")),
+                    "aktive_kcal": _number(stats.get("activeKilocalories")),
+                    "moderate_minuten": _number(stats.get("moderateIntensityMinutes")),
+                    "intensive_minuten": _number(stats.get("vigorousIntensityMinutes")),
+                },
+                "herz_und_stress": {
+                    "ruhepuls": _number(stats.get("restingHeartRate")),
+                    "ruhepuls_7_tage_schnitt": _number(
+                        stats.get("lastSevenDaysAvgRestingHeartRate")
+                    ),
+                    "stress_schnitt": _number(stats.get("averageStressLevel")),
+                    "stress_max": _number(stats.get("maxStressLevel")),
+                    "stress_ruhe_prozent": _number(stats.get("restStressPercentage")),
+                    "stress_hoch_prozent": _number(stats.get("highStressPercentage")),
+                },
+                "body_battery": {
+                    "beim_aufwachen": _number(stats.get("bodyBatteryAtWakeTime")),
+                    "max": _number(stats.get("bodyBatteryHighestValue")),
+                    "min": _number(stats.get("bodyBatteryLowestValue")),
+                    "geladen": _number(stats.get("bodyBatteryChargedValue")),
+                    "verbraucht": _number(stats.get("bodyBatteryDrainedValue")),
+                },
+                "schlaf": {
+                    "dauer_stunden": _number(
+                        sleep_dto.get("sleepTimeSeconds"), 3600, 2
+                    ),
+                    "tiefschlaf_min": _number(
+                        sleep_dto.get("deepSleepSeconds"), 60, 0
+                    ),
+                    "leichtschlaf_min": _number(
+                        sleep_dto.get("lightSleepSeconds"), 60, 0
+                    ),
+                    "rem_min": _number(sleep_dto.get("remSleepSeconds"), 60, 0),
+                    "wach_min": _number(sleep_dto.get("awakeSleepSeconds"), 60, 0),
+                    "schlaf_stress_schnitt": _number(sleep_dto.get("avgSleepStress")),
+                    "schlaf_hf_schnitt": _number(sleep_dto.get("avgHeartRate")),
+                    "score": _number(sleep_overall.get("value")),
+                    "bewertung": _text(sleep_overall.get("qualifierKey")),
+                    "bedarf_stunden": _number(sleep_need.get("actual"), 60, 2),
+                },
+                "hrv": {
+                    "nacht_schnitt": _number(hrv_summary.get("lastNightAvg")),
+                    "wochen_schnitt": _number(hrv_summary.get("weeklyAvg")),
+                    "status": _text(hrv_summary.get("status")),
+                    "baseline_min": _number(hrv_baseline.get("balancedLow")),
+                    "baseline_max": _number(hrv_baseline.get("balancedUpper")),
+                },
+            }
+        )
 
     return {
         "zeitraum": {
             "start": start_date.isoformat(),
             "end": end_date.isoformat(),
         },
+        "activities_status": "available" if all_activities else "empty",
         "activities": all_activities,
         "tageswerte": daily_metrics,
     }
 
 
 if __name__ == "__main__":
-    garmin = init_garmin_client()
-    print(f"Eingeloggt als: {garmin.get_full_name()}")
+    try:
+        from config import load_settings
+        from logging_utils import configure_logging
+    except ImportError:
+        from src.config import load_settings
+        from src.logging_utils import configure_logging
+
+    configure_logging(datetime.date.today().isoformat())
+    settings = load_settings()
+    garmin = init_garmin_client(settings)
+    logger.info("Authenticated as %s.", garmin.get_full_name())
