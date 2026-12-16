@@ -1,0 +1,10 @@
+services:
+  garmin-weekly:
+    build: .
+    container_name: garmin-weekly
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Berlin
+    volumes:
+      - ./data:/app/data

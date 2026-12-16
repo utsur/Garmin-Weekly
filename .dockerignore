@@ -1,0 +1,10 @@
+.git
+.gitignore
+.venv
+.env
+__pycache__
+*.pyc
+data/tokens
+data/reports
+data/trainingsplan.md
+data/cron.log
