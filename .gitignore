@@ -1,0 +1,10 @@
+# Environment
+.env
+.venv/
+.idea/
+__pycache__/
+
+# Data
+data/tokens/
+data/reports/
+.DS_Store

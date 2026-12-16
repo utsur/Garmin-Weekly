@@ -1,0 +1,6 @@
+### Workout Cindy:
+- 5 pull up’s
+- 10 push up’s 
+- 15 squads
+
+As many repetitions as possible in 20 min.
