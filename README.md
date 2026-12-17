@@ -27,7 +27,7 @@ Install and run locally:
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-python python -m src.main
+python -m src.main
 ```
 The first run copies `data/trainingsplan.example.md` to
 `data/trainingsplan.md`. Edit that file before relying on generated plans.
