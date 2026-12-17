@@ -9,5 +9,6 @@ data/tokens/
 data/reports/
 .DS_Store
 data/trainingsplan.md
+data/trainingsplan.md.bak
 
 data/cron.log

@@ -81,6 +81,47 @@ class WeeklyAnalysisTests(unittest.TestCase):
         mock_sleep.assert_not_called()
         self.assertEqual(mock_generate.call_count, 1)
 
+    @patch("src.analyzer.time.sleep")
+    @patch("src.analyzer.genai.Client")
+    def test_falls_back_on_empty_or_invalid_model_output(
+        self, mock_client_cls, mock_sleep
+    ) -> None:
+        expected = WeeklyAnalysis(
+            report_markdown="# Bericht",
+            updated_plan_markdown="# Plan",
+        )
+        mock_generate = mock_client_cls.return_value.models.generate_content
+        mock_generate.side_effect = [
+            SimpleNamespace(parsed=None, text=""),
+            SimpleNamespace(parsed=None, text="{invalid json"),
+            SimpleNamespace(parsed=None, text='{"report_markdown": " ", "updated_plan_markdown": "x"}'),
+            SimpleNamespace(
+                parsed=None,
+                text='{"report_markdown": "# Bericht", "updated_plan_markdown": "# Plan"}',
+            ),
+        ]
+
+        with self.assertLogs("src.analyzer", level="WARNING"):
+            result = analyze_week({"zeitraum": {}}, "# Plan", _make_settings())
+
+        self.assertEqual(result, expected)
+        self.assertEqual(mock_sleep.call_args_list, [call(10), call(20)])
+
+    @patch("src.analyzer.time.sleep")
+    @patch("src.analyzer.genai.Client")
+    def test_raises_runtime_error_when_all_models_fail(
+        self, mock_client_cls, mock_sleep
+    ) -> None:
+        mock_generate = mock_client_cls.return_value.models.generate_content
+        mock_generate.side_effect = TimeoutError("request timed out")
+
+        with self.assertLogs("src.analyzer", level="WARNING"):
+            with self.assertRaises(RuntimeError):
+                analyze_week({"zeitraum": {}}, "# Plan", _make_settings())
+
+        self.assertEqual(mock_generate.call_count, 6)
+        self.assertEqual(mock_sleep.call_args_list, [call(10), call(20), call(10), call(20)])
+
 
 if __name__ == "__main__":
     unittest.main()

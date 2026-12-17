@@ -3,6 +3,7 @@ Garmin Weekly collects the last seven days of Garmin Connect activity, sleep,
 HRV, stress, and Body Battery data. It asks the Google Gemini API to compare
 those data with the current training plan, saves a German Markdown report and
 next week's plan, then emails both documents.
+
 ## Requirements and setup
 - Python 3.12 (also used by the Docker image)
 - A Garmin Connect account
@@ -26,11 +27,12 @@ Install and run locally:
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-python src/main.py
+python python -m src.main
 ```
 The first run copies `data/trainingsplan.example.md` to
 `data/trainingsplan.md`. Edit that file before relying on generated plans.
 Each run writes `data/reports/<end-date>_report.md` and updates the plan.
+
 ## Docker
 ```sh
 cp .env.example .env
@@ -48,6 +50,7 @@ the time as needed):
 Build the image before enabling the cron job, and ensure the cron environment
 can access Docker. Garmin MFA is interactive; unattended runs need a valid
 saved Garmin token session in `data/tokens/`.
+
 ## Configuration and runtime behavior
 `src/main.py` validates all required settings before starting the pipeline.The required settings are `GEMINI_API_KEY`, `GEMINI_MODEL`, `SMTP_HOST`,
 `SMTP_USER`, and `SMTP_PASSWORD`. `GARMIN_EMAIL` and `GARMIN_PASSWORD` are only
@@ -57,6 +60,7 @@ exception and the process exits with status 1. Garmin daily stats, sleep, and
 HRV availability are recorded per day; missing metric values remain `null`
 instead of being reported as zero. Check the `datenverfuegbarkeit` fields in
 the data sent to Gemini when reviewing reports.
+
 ## Privacy and security
 This application processes personal health and activity data. Garmin metrics
 and the training plan are sent to Google Gemini for analysis; the generated
@@ -67,6 +71,7 @@ The `data/` directory can contain sensitive training plans, reports, and Garmin
 authentication tokens. Keep it private, restrict filesystem access, and secure
 backups. Never commit `.env`, `data/tokens/`, reports, or the personalized
 `data/trainingsplan.md`. The checked-in ignore rules exclude these paths.
+
 ## Project map
 - `src/main.py` — validated startup, pipeline coordination, output, and email.
 - `src/config.py` — centralized environment loading and validation.

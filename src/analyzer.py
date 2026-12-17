@@ -6,14 +6,30 @@ from pathlib import Path
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
+
+from src.config import Settings
 
 try:
-    from config import Settings
+    import httpx
+
+    _HTTPX_TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
+        httpx.TimeoutException,
+        httpx.NetworkError,
+    )
 except ImportError:
-    from src.config import Settings
+    _HTTPX_TRANSIENT_ERRORS = ()
 
 TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
+RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = (
+    ValidationError,
+    ValueError,
+    RuntimeError,
+    TimeoutError,
+    OSError,
+    *_HTTPX_TRANSIENT_ERRORS,
+)
+GEMINI_TIMEOUT_MS = 120_000
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PLAN_PATH = PROJECT_ROOT / "data" / "trainingsplan.md"
 logger = logging.getLogger(__name__)
@@ -72,7 +88,10 @@ def analyze_week(
             if model
         )
     )
-    client = genai.Client(api_key=settings.gemini_api_key)
+    client = genai.Client(
+        api_key=settings.gemini_api_key,
+        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+    )
 
     garmin_json = json.dumps(garmin_data, ensure_ascii=False, indent=2, default=str)
     prompt = (
@@ -88,10 +107,10 @@ def analyze_week(
     )
 
     last_error: Exception | None = None
-
     max_attempts = 3
+
     for model_name in models_to_try:
-        for attempt in range(1, max_attempts+1):
+        for attempt in range(1, max_attempts + 1):
             try:
                 response = client.models.generate_content(
                     model=model_name,
@@ -130,6 +149,27 @@ def analyze_week(
                         max_attempts,
                         exc.code,
                     )
+            except RETRYABLE_EXCEPTIONS as exc:
+                last_error = exc
+                if attempt < max_attempts:
+                    wait_seconds = 10 * attempt
+                    logger.warning(
+                        "Gemini model %s failed (%s, attempt %d/%d); "
+                        "retrying in %d seconds.",
+                        model_name,
+                        type(exc).__name__,
+                        attempt,
+                        max_attempts,
+                        wait_seconds,
+                    )
+                    time.sleep(wait_seconds)
+                else:
+                    logger.warning(
+                        "Gemini model %s failed after %d attempts (%s).",
+                        model_name,
+                        max_attempts,
+                        type(exc).__name__,
+                    )
 
     raise RuntimeError(
         f"Analyse nach Versuchen auf {models_to_try} fehlgeschlagen."
@@ -139,14 +179,9 @@ def analyze_week(
 if __name__ == "__main__":
     import datetime
 
-    try:
-        from config import load_settings
-        from logging_utils import configure_logging
-        from garmin_client import get_weekly_data, init_garmin_client
-    except ImportError:
-        from src.config import load_settings
-        from src.logging_utils import configure_logging
-        from src.garmin_client import get_weekly_data, init_garmin_client
+    from src.config import load_settings
+    from src.garmin_client import get_weekly_data, init_garmin_client
+    from src.logging_utils import configure_logging
 
     configure_logging(datetime.date.today().isoformat())
     settings = load_settings()

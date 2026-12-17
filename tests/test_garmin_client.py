@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from typing import Any
+from unittest.mock import patch
 
 from src.config import Settings
 from src.garmin_client import get_weekly_data, init_garmin_client
@@ -86,6 +87,54 @@ class GarminNormalizationTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "GARMIN_EMAIL"):
                 init_garmin_client(settings)
+
+    def test_ignores_hidden_files_in_token_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            (Path(tmp_dir) / ".DS_Store").write_bytes(b"junk")
+            settings = Settings(
+                garmin_email=None,
+                garmin_password=None,
+                garmin_token_dir=Path(tmp_dir),
+                gemini_api_key="test-key",
+                gemini_model="primary-model",
+                gemini_fallback_model=None,
+                smtp_host="smtp.example.com",
+                smtp_port=587,
+                smtp_user="reports@example.com",
+                smtp_password="smtp-password",
+                email_to="you@example.com",
+            )
+            with self.assertRaisesRegex(ValueError, "GARMIN_EMAIL"):
+                init_garmin_client(settings)
+
+    def test_non_interactive_mfa_raises_clear_runtime_error(self) -> None:
+        class NonTtyStdin:
+            def isatty(self) -> bool:
+                return False
+
+        def fake_garmin_ctor(*, email, password, prompt_mfa):
+            prompt_mfa()
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            settings = Settings(
+                garmin_email="athlete@example.com",
+                garmin_password="secret",
+                garmin_token_dir=Path(tmp_dir),
+                gemini_api_key="test-key",
+                gemini_model="primary-model",
+                gemini_fallback_model=None,
+                smtp_host="smtp.example.com",
+                smtp_port=587,
+                smtp_user="reports@example.com",
+                smtp_password="smtp-password",
+                email_to="you@example.com",
+            )
+            with patch("src.garmin_client.sys.stdin", NonTtyStdin()), patch(
+                "src.garmin_client.garminconnect.Garmin", side_effect=fake_garmin_ctor
+            ):
+                with self.assertRaisesRegex(RuntimeError, "TTY"):
+                    init_garmin_client(settings)
+
 
 
 if __name__ == "__main__":

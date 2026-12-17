@@ -1,22 +1,35 @@
 import datetime
 import logging
 import math
+import os
+import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
-
 import garminconnect
-
-try:
-    from config import Settings
-except ImportError:
-    from src.config import Settings
+from src.config import Settings
 
 logger = logging.getLogger(__name__)
 
 
+def _has_saved_tokens(token_dir: Path) -> bool:
+    return token_dir.is_dir() and any(
+        entry.is_file() and not entry.name.startswith(".")
+        for entry in token_dir.iterdir()
+    )
+
+def _prompt_mfa() -> str:
+    if sys.stdin is None or not sys.stdin.isatty():
+        raise RuntimeError(
+            "Garmin MFA required, but no interactive TTY is available. "
+            "Refresh the saved Garmin token session interactively."
+        )
+    return input("MFA code: ").strip()
+
+
 def init_garmin_client(settings: Settings) -> garminconnect.Garmin:
     token_dir = settings.garmin_token_dir
-    if token_dir.exists() and any(token_dir.iterdir()):
+    if _has_saved_tokens(token_dir):
         try:
             client = garminconnect.Garmin()
             client.login(str(token_dir))
@@ -33,11 +46,14 @@ def init_garmin_client(settings: Settings) -> garminconnect.Garmin:
             "GARMIN_EMAIL and GARMIN_PASSWORD are required when no valid Garmin token session exists."
         )
 
-    token_dir.mkdir(parents=True, exist_ok=True)
+    token_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        token_dir.chmod(0o700)
+
     client = garminconnect.Garmin(
         email=settings.garmin_email,
         password=settings.garmin_password,
-        prompt_mfa=lambda: input("MFA code: ").strip(),
+        prompt_mfa=_prompt_mfa,
     )
     client.login(str(token_dir))
     logger.info("Authenticated to Garmin with a fresh login.")
@@ -70,7 +86,9 @@ def _safe_fetch(
     return dict(result), "available"
 
 
-def _number(value: Any, divisor: float = 1, digits: int | None = None) -> int | float | None:
+def _number(
+    value: Any, divisor: float = 1, digits: int | None = None
+) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if not math.isfinite(value):
@@ -86,17 +104,19 @@ def _text(value: Any) -> str | None:
         return None
     return value.strip()
 
-
 def _nested_mapping(parent: Mapping[str, Any], key: str) -> dict[str, Any]:
     value = parent.get(key)
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def get_weekly_data(client: garminconnect.Garmin) -> dict[str, Any]:
-    end_date = datetime.date.today()
-    start_date = end_date - datetime.timedelta(days=6)
+def get_weekly_data(
+    client: garminconnect.Garmin,
+    end_date: datetime.date | None = None,
+) -> dict[str, Any]:
+    resolved_end_date = end_date or datetime.date.today()
+    start_date = resolved_end_date - datetime.timedelta(days=6)
     activities_raw = client.get_activities_by_date(
-        start_date.isoformat(), end_date.isoformat()
+        start_date.isoformat(), resolved_end_date.isoformat()
     )
     if activities_raw is None:
         activities_raw = []
@@ -133,7 +153,9 @@ def get_weekly_data(client: garminconnect.Garmin) -> dict[str, Any]:
         sleep_dto = _nested_mapping(sleep_raw, "dailySleepDTO")
         if sleep_status == "available" and not sleep_dto:
             sleep_status = "invalid"
-            logger.warning("Garmin sleep response has no daily sleep data for %s.", day_str)
+            logger.warning(
+                "Garmin sleep response has no daily sleep data for %s.", day_str
+            )
         sleep_scores = _nested_mapping(sleep_dto, "sleepScores")
         sleep_overall = _nested_mapping(sleep_scores, "overall")
         sleep_need = _nested_mapping(sleep_dto, "sleepNeed")
@@ -207,7 +229,7 @@ def get_weekly_data(client: garminconnect.Garmin) -> dict[str, Any]:
     return {
         "zeitraum": {
             "start": start_date.isoformat(),
-            "end": end_date.isoformat(),
+            "end": resolved_end_date.isoformat(),
         },
         "activities_status": "available" if all_activities else "empty",
         "activities": all_activities,
@@ -216,12 +238,8 @@ def get_weekly_data(client: garminconnect.Garmin) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    try:
-        from config import load_settings
-        from logging_utils import configure_logging
-    except ImportError:
-        from src.config import load_settings
-        from src.logging_utils import configure_logging
+    from src.config import load_settings
+    from src.logging_utils import configure_logging
 
     configure_logging(datetime.date.today().isoformat())
     settings = load_settings()
