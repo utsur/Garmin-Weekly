@@ -1,14 +1,19 @@
 # Environment
 .env
+.env.*
+!.env.example
 .venv/
 .idea/
 __pycache__/
+*.pyc
 
 # Data
+**/garmin_tokens.json
 data/tokens/
 data/reports/
 .DS_Store
 data/trainingsplan.md
 data/trainingsplan.md.bak
+data/.*.tmp
 
 data/cron.log

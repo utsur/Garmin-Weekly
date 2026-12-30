@@ -2,6 +2,13 @@ services:
   garmin-weekly:
     build: .
     container_name: garmin-weekly
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - .env
     environment:

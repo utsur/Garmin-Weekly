@@ -64,13 +64,19 @@ the data sent to Gemini when reviewing reports.
 ## Privacy and security
 This application processes personal health and activity data. Garmin metrics
 and the training plan are sent to Google Gemini for analysis; the generated
-report and plan are sent to the configured email address. Review the applicable
-provider privacy policies and avoid using this project with data you are not
-authorized to share.
+report and plan are sent to the configured email address. Free-tier Google AI
+Studio API keys may allow Google to retain prompts for model improvement and
+review, whereas paid-tier billing projects restrict model-training use—review
+the applicable Google Gemini and email provider privacy terms before running.
+Garmin activity titles are omitted and start times are truncated to minute
+precision before calling Gemini to avoid leaking GPS city/neighborhood names.
 The `data/` directory can contain sensitive training plans, reports, and Garmin
-authentication tokens. Keep it private, restrict filesystem access, and secure
-backups. Never commit `.env`, `data/tokens/`, reports, or the personalized
-`data/trainingsplan.md`. The checked-in ignore rules exclude these paths.
+authentication tokens. Restrict `.env` permissions (`chmod 600 .env`), keep
+`data/` private (`0700` directories, `0600` files), and secure backups. Once a
+Garmin session is saved in `data/tokens/`, you can remove `GARMIN_EMAIL` and
+`GARMIN_PASSWORD` from `.env`. Never commit `.env`, `data/tokens/`, reports, or
+the personalized `data/trainingsplan.md`. The checked-in ignore rules exclude
+these paths.
 
 ## Project map
 - `src/main.py` — validated startup, pipeline coordination, output, and email.

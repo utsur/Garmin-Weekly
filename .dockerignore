@@ -2,10 +2,13 @@
 .gitignore
 .venv
 .env
+.env.*
 __pycache__
 *.pyc
+**/garmin_tokens.json
 data/tokens
 data/reports
 data/trainingsplan.md
 data/trainingsplan.md.bak
+data/.*.tmp
 data/cron.log

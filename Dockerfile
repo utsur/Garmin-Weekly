@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 ARG UID=1000
 ARG GID=1000
@@ -10,7 +10,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g "${GID}" appuser \
-    && useradd -m -u "${UID}" -g "${GID}" appuser
+    && useradd -m -u "${UID}" -g "${GID}" appuser \
+    && install -d -m 0700 -o appuser -g appuser /app/data
 
 WORKDIR /app
 
