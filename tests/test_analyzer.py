@@ -121,6 +121,31 @@ class WeeklyAnalysisTests(unittest.TestCase):
 
         self.assertEqual(mock_generate.call_count, 6)
         self.assertEqual(mock_sleep.call_args_list, [call(10), call(20), call(10), call(20)])
+        mock_client_cls.return_value.close.assert_called_once()
+
+    @patch("src.analyzer.time.sleep")
+    @patch("src.analyzer.genai.Client")
+    def test_retries_httpx2_timeout_and_closes_client(
+        self, mock_client_cls, mock_sleep
+    ) -> None:
+        import httpx2
+
+        expected = WeeklyAnalysis(
+            report_markdown="# Bericht",
+            updated_plan_markdown="# Plan",
+        )
+        mock_generate = mock_client_cls.return_value.models.generate_content
+        mock_generate.side_effect = [
+            httpx2.ReadTimeout("timed out"),
+            SimpleNamespace(parsed=expected, text=None),
+        ]
+
+        with self.assertLogs("src.analyzer", level="WARNING"):
+            result = analyze_week({"zeitraum": {}}, "# Plan", _make_settings())
+
+        self.assertEqual(result, expected)
+        self.assertEqual(mock_sleep.call_args_list, [call(10)])
+        mock_client_cls.return_value.close.assert_called_once()
 
 
 if __name__ == "__main__":

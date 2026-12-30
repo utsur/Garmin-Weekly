@@ -10,6 +10,28 @@ import garminconnect
 from src.config import Settings
 
 logger = logging.getLogger(__name__)
+_WEEKDAYS_DE = (
+    "Montag",
+    "Dienstag",
+    "Mittwoch",
+    "Donnerstag",
+    "Freitag",
+    "Samstag",
+    "Sonntag",
+)
+
+
+def _harden_token_permissions(token_dir: Path) -> None:
+    if token_dir.is_symlink():
+        raise ValueError(f"Token directory must not be a symlink: {token_dir}")
+    if os.name == "nt" or not token_dir.is_dir():
+        return
+    token_dir.chmod(0o700)
+    for entry in token_dir.iterdir():
+        if entry.is_symlink():
+            raise ValueError(f"Token file must not be a symlink: {entry}")
+        if entry.is_file():
+            entry.chmod(0o600)
 
 
 def _has_saved_tokens(token_dir: Path) -> bool:
@@ -29,12 +51,21 @@ def _prompt_mfa() -> str:
 
 def init_garmin_client(settings: Settings) -> garminconnect.Garmin:
     token_dir = settings.garmin_token_dir
+    if token_dir.is_symlink():
+        raise ValueError(f"Token directory must not be a symlink: {token_dir}")
     if _has_saved_tokens(token_dir):
+        _harden_token_permissions(token_dir)
         try:
             client = garminconnect.Garmin()
             client.login(str(token_dir))
+            _harden_token_permissions(token_dir)
             logger.info("Authenticated to Garmin using the saved session.")
             return client
+        except (
+            garminconnect.GarminConnectTooManyRequestsError,
+            garminconnect.GarminConnectConnectionError,
+        ):
+            raise
         except Exception as exc:
             logger.warning(
                 "Saved Garmin session failed (%s); attempting fresh login.",
@@ -47,8 +78,7 @@ def init_garmin_client(settings: Settings) -> garminconnect.Garmin:
         )
 
     token_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if os.name != "nt":
-        token_dir.chmod(0o700)
+    _harden_token_permissions(token_dir)
 
     client = garminconnect.Garmin(
         email=settings.garmin_email,
@@ -56,6 +86,7 @@ def init_garmin_client(settings: Settings) -> garminconnect.Garmin:
         prompt_mfa=_prompt_mfa,
     )
     client.login(str(token_dir))
+    _harden_token_permissions(token_dir)
     logger.info("Authenticated to Garmin with a fresh login.")
     return client
 
@@ -91,7 +122,7 @@ def _number(
 ) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value):
+    if not math.isfinite(value) or value < 0:
         return None
     normalized = value if divisor == 1 else value / divisor
     if digits is None:
@@ -99,10 +130,20 @@ def _number(
     return round(normalized) if digits == 0 else round(normalized, digits)
 
 
-def _text(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.strip():
+def _text(value: Any, max_length: int = 80) -> str | None:
+    if not isinstance(value, str):
         return None
-    return value.strip()
+    cleaned = "".join(ch for ch in value if ch.isprintable()).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_length]
+
+
+def _start_time_minute(value: Any) -> str | None:
+    cleaned = _text(value, max_length=32)
+    if cleaned is None:
+        return None
+    return cleaned[:16]
 
 def _nested_mapping(parent: Mapping[str, Any], key: str) -> dict[str, Any]:
     value = parent.get(key)
@@ -130,9 +171,8 @@ def get_weekly_data(
         activity_type = _nested_mapping(activity, "activityType")
         all_activities.append(
             {
-                "activityName": _text(activity.get("activityName")),
                 "activityType": _text(activity_type.get("typeKey")),
-                "startTimeLocal": _text(activity.get("startTimeLocal")),
+                "startTimeLocal": _start_time_minute(activity.get("startTimeLocal")),
                 "distance_km": _number(activity.get("distance"), 1000, 2),
                 "duration_min": _number(activity.get("duration"), 60, 1),
                 "averageHR": _number(activity.get("averageHR")),
@@ -141,9 +181,11 @@ def get_weekly_data(
             }
         )
 
+    today = datetime.date.today()
     daily_metrics = []
     for i in range(7):
-        day_str = (start_date + datetime.timedelta(days=i)).isoformat()
+        day_date = start_date + datetime.timedelta(days=i)
+        day_str = day_date.isoformat()
         stats, stats_status = _safe_fetch(client.get_stats, day_str, "daily stats")
         sleep_raw, sleep_status = _safe_fetch(
             client.get_sleep_data, day_str, "sleep"
@@ -169,6 +211,8 @@ def get_weekly_data(
         daily_metrics.append(
             {
                 "datum": day_str,
+                "wochentag": _WEEKDAYS_DE[day_date.weekday()],
+                "unvollstaendiger_tag": day_date >= today,
                 "datenverfuegbarkeit": {
                     "alltag": stats_status,
                     "schlaf": sleep_status,
@@ -226,6 +270,15 @@ def get_weekly_data(
             }
         )
 
+    if all(
+        status == "error"
+        for day in daily_metrics
+        for status in day["datenverfuegbarkeit"].values()
+    ):
+        raise RuntimeError(
+            "Garmin daily health data failed across all 7 days; aborting to preserve existing plan."
+        )
+
     return {
         "zeitraum": {
             "start": start_date.isoformat(),
@@ -243,5 +296,5 @@ if __name__ == "__main__":
 
     configure_logging(datetime.date.today().isoformat())
     settings = load_settings()
-    garmin = init_garmin_client(settings)
-    logger.info("Authenticated as %s.", garmin.get_full_name())
+    init_garmin_client(settings)
+    logger.info("Garmin authentication check succeeded.")
