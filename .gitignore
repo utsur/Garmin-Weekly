@@ -7,6 +7,7 @@
 __pycache__/
 *.pyc
 
+
 # Data
 **/garmin_tokens.json
 data/tokens/
@@ -17,3 +18,4 @@ data/trainingsplan.md.bak
 data/.*.tmp
 
 data/cron.log
+/todo.md
