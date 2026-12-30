@@ -50,6 +50,29 @@ class LoadSettingsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "SMTP_PORT"):
                         load_settings()
 
+    def test_hides_secrets_in_settings_repr(self) -> None:
+        with patch.dict(os.environ, VALID_ENV, clear=True):
+            settings = load_settings()
+        rendered = repr(settings)
+        self.assertNotIn("garmin-password", rendered)
+        self.assertNotIn("google-api-key", rendered)
+        self.assertNotIn("smtp-password", rendered)
+
+    def test_rejects_partial_garmin_credentials(self) -> None:
+        only_email = {k: v for k, v in VALID_ENV.items() if k != "GARMIN_PASSWORD"}
+        with patch.dict(os.environ, only_email, clear=True):
+            with self.assertRaisesRegex(ValueError, "GARMIN_EMAIL and GARMIN_PASSWORD"):
+                load_settings()
+
+    def test_rejects_invalid_email_to_or_header_control_chars(self) -> None:
+        for bad_email in ("not-an-email", "a@b.com\r\nBcc:evil@example.com"):
+            with self.subTest(email_to=bad_email):
+                with patch.dict(
+                    os.environ, {**VALID_ENV, "EMAIL_TO": bad_email}, clear=True
+                ):
+                    with self.assertRaises(ValueError):
+                        load_settings()
+
 
 if __name__ == "__main__":
     unittest.main()

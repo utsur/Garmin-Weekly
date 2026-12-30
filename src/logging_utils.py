@@ -28,10 +28,14 @@ def configure_logging(run_date: str) -> str:
 
     for noisy_logger in (
             "httpx",
+            "httpx2",
             "httpcore",
+            "httpcore2",
             "urllib3",
+            "curl_cffi",
+            "garminconnect",
             "google_genai",
-            "google.genai"
+            "google.genai",
     ):
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
