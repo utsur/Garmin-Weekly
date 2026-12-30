@@ -93,3 +93,11 @@ these paths.
 - `src/garmin_client.py` — Garmin login and normalized weekly data collection.
 - `src/analyzer.py` — Gemini prompt, structured output validation, and retries.
 - `data/trainingsplan.example.md` — starter training-plan template.
+
+## Disclaimer
+This is an independent, unofficial open-source community project and is **not**
+affiliated with, endorsed, sponsored, or supported by Garmin Ltd. or its
+subsidiaries. "Garmin" and "Garmin Connect" are trademarks of Garmin Ltd.
+
+Generated analyses and training plans are for personal fitness and informational
+purposes only and do **not** constitute medical or professional coaching advice.
