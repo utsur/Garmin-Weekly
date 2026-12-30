@@ -4,6 +4,14 @@ HRV, stress, and Body Battery data. It asks the Google Gemini API to compare
 those data with the current training plan, saves a German Markdown report and
 next week's plan, then emails both documents.
 
+> [!NOTE]
+> **Status (Work in Progress) & Language Support:** This repository is an active
+> work-in-progress project. Prompts, data labels, generated reports, and
+> training plans currently support **German only**. Future iterations aim to add
+> configurable language support, multi-week training history, and local/self-hosted
+> LLM options (such as Ollama) so health data does not need to leave your own
+> environment.
+
 ## Requirements and setup
 - Python 3.12 (also used by the Docker image)
 - A Garmin Connect account
