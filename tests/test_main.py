@@ -51,7 +51,7 @@ class MainPipelineTests(unittest.TestCase):
             example.parent.mkdir(parents=True)
             example.write_text("## Zielsetzung\n- Beispiel\n", encoding="utf-8")
 
-            with self._patch_paths(root):
+            with self._patch_paths(root), self.assertLogs("src.main", level="WARNING"):
                 ensure_training_plan()
 
             plan = root / "data" / "trainingsplan.md"
@@ -213,6 +213,67 @@ class MainPipelineTests(unittest.TestCase):
             report = root / "data" / "reports" / "2026-12-16_report.md"
             self.assertTrue(report.exists())
             self.assertEqual(plan.read_text(encoding="utf-8"), "# Neuer Plan")
+
+    @patch("src.main.send_report_email")
+    @patch("src.main.analyze_week")
+    @patch("src.main.get_weekly_data")
+    @patch("src.main.init_garmin_client", return_value=MagicMock())
+    def test_rerun_after_smtp_failure_uses_backup_and_preserves_original_plan(
+        self, _mock_init, mock_get_data, mock_analyze, mock_send
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = root / "data" / "trainingsplan.md"
+            backup = root / "data" / "trainingsplan.md.bak"
+            plan.parent.mkdir(parents=True)
+            plan.write_text("# Ursprungsplan Woche 1", encoding="utf-8")
+
+            mock_get_data.return_value = {
+                "zeitraum": {"start": "2026-12-10", "end": "2026-12-16"},
+                "activities": [],
+                "tageswerte": [],
+            }
+            mock_analyze.side_effect = [
+                WeeklyAnalysis(
+                    report_markdown="# Bericht Versuch 1",
+                    updated_plan_markdown="# Plan Woche 2",
+                ),
+                WeeklyAnalysis(
+                    report_markdown="# Bericht Versuch 2",
+                    updated_plan_markdown="# Plan Woche 2 (Rerun)",
+                ),
+            ]
+            mock_send.side_effect = [OSError("smtp down"), None]
+
+            with self._patch_paths(root):
+                with self.assertRaises(OSError):
+                    run_pipeline(_make_settings(), run_date=datetime.date(2026, 12, 16))
+                run_pipeline(_make_settings(), run_date=datetime.date(2026, 12, 16))
+
+            self.assertEqual(mock_analyze.call_args_list[0].args[1], "# Ursprungsplan Woche 1")
+            self.assertEqual(mock_analyze.call_args_list[1].args[1], "# Ursprungsplan Woche 1")
+            self.assertEqual(backup.read_text(encoding="utf-8"), "# Ursprungsplan Woche 1")
+            self.assertEqual(plan.read_text(encoding="utf-8"), "# Plan Woche 2 (Rerun)")
+
+    def test_save_outputs_rejects_non_iso_end_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self._patch_paths(root):
+                with self.assertRaises(ValueError):
+                    save_outputs(
+                        garmin_data={"zeitraum": {"end": "../escape"}},
+                        report_md="# Bericht",
+                        updated_plan_md="# Plan",
+                    )
+
+    @patch.dict("os.environ", {"SMTP_PASSWORD": "super-secret-value"}, clear=False)
+    @patch("src.main.load_settings", side_effect=RuntimeError("Auth failed for super-secret-value"))
+    def test_main_redacts_secrets_from_error_logs(self, _mock_settings) -> None:
+        with self.assertLogs("src.main", level="ERROR") as captured:
+            self.assertEqual(main(), 1)
+        joined = "\n".join(captured.output)
+        self.assertNotIn("super-secret-value", joined)
+        self.assertIn("[REDACTED]", joined)
 
     @patch("src.main.run_pipeline")
     @patch("src.main.load_settings", return_value=_make_settings())
